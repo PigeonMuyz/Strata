@@ -57,7 +57,7 @@ function newer(a, b) {
  * in that order. Returns null in a source checkout (the host then keeps its older paths).
  */
 export function findControl({ env = process.env, platform = process.platform, exists = existsSync, hostDir = resolve(HERE, '..'), components = null } = {}) {
-  const updated = updatedControlDirectory({ env, platform, components });
+  const updated = env.STRATA_PIN_BUNDLED_CONTROL === '1' ? null : updatedControlDirectory({ env, platform, components });
   const candidates = [{ dir: env.STRATA_CONTROL_DIR }, { dir: join(hostDir, '..', 'control') }, ...(updated ? [updated] : [])]
     .filter(c => c.dir).map(c => ({ ...c, dir: resolve(c.dir) }));
   let best = null;

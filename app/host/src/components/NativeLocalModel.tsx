@@ -15,7 +15,7 @@ import { UseModelFiles } from './UseModelFiles';
 import { cleanDisplayName, customTarget, suggestedDisplayName } from '../lib/custom-models';
 
 /** `custom`: the files are not a build Strata publishes (a fine-tune, a merge, another maker's quantization) but have the layout of a model its engines run: they are used in place under a name the person chooses. */
-interface Preview { path: string; preview: { model_dir?: string; file_kind?: 'gguf' | 'strata'; plain_issues?: string[]; already_set_up?: { data_dir?: string | null; pack?: string | null } | null; file_count: number; total_bytes: number; file_set_status: string; issues: string[]; messages?: string[]; projectors?: { name: string; status: string; pinned: boolean; plain: string }[]; reads_pictures?: boolean; candidate_selection: { family: string; model: string; custom?: boolean; launch_only?: boolean; suggested_label?: string; family_title?: string; base_family?: string; base_model?: string } | null } }
+interface Preview { path: string; preview: { model_dir?: string; file_kind?: 'gguf' | 'strata'; plain_issues?: string[]; already_set_up?: { data_dir?: string | null; pack?: string | null } | null; file_count: number; total_bytes: number; file_set_status: string; issues: string[]; messages?: string[]; projectors?: { name: string; status: string; pinned: boolean; plain: string }[]; reads_pictures?: boolean; candidate_selection: { family: string; model: string; custom?: boolean; launch_only?: boolean; suggested_label?: string; family_title?: string; base_family?: string; base_model?: string; basis?: string; local_model_files?: Record<string, string> } | null } }
 
 /** The model families Strata's own engines run, in the words of the unsupported-variant message. */
 export const SUPPORTED_FAMILIES_TEXT = 'Strata runs Qwen3.8-Flash-Next, Qwen3.6-35B-A3B, HY-4 Flash and Inkling-2-Mini, and compatible fine-tunes and quantizations of them. Download one from Models, or choose its .strata or .gguf files.';
@@ -44,6 +44,7 @@ export function CustomLocalModel({ onBack, initialPath = '' }: { onBack: () => v
     const [label, setLabel] = useState('');
     const selection = checked?.preview.candidate_selection;
     const isCustom = selection?.custom === true;
+    const atomicchat = selection?.basis === 'atomicchat_ad_q4_k_m';
     const usable = !!checked && checked.preview.file_set_status === 'plausible' && !!selection;
     /* Hy4-Flash GGUF files (NVIDIA builds): the checker accepts them but this release starts them from the terminal only (`strata launch`, the line is in the checker's messages), so there is no Prepare and load here. */
     const launchOnly = selection?.launch_only === true;
@@ -77,11 +78,11 @@ export function CustomLocalModel({ onBack, initialPath = '' }: { onBack: () => v
         try {
             const isInkling = selection.family === 'inkling-2-mini';
             // A custom build is used from the very file that was picked (the folder can hold the official files too); it is saved under the name the person chose, never over the official build of the same size.
-            const localTarget = isCustom ? customTarget(checked.path, checked.preview.model_dir, true) : isInkling && /\.(gguf|strata)$/i.test(checked.path) ? checked.path : (checked.preview.model_dir ?? checked.path);
+            const localTarget = selection.local_model_files?.shard1 ?? (isCustom ? customTarget(checked.path, checked.preview.model_dir, true) : isInkling && /\.(gguf|strata)$/i.test(checked.path) ? checked.path : (checked.preview.model_dir ?? checked.path));
             const customName = isCustom ? cleanDisplayName(label) : '';
             if (isCustom && !customName)
                 throw new Error('Give this model a name.');
-            const result = await nativeAction<NativeJob>('operations', { kind: 'install', args: { family: selection.family, model: selection.model, gguf_dir: localTarget, ...(isCustom ? { custom_label: customName, drafting: 'auto' } : {}), ...(ownDataFolder && !isCustom ? { data_dir: ownDataFolder } : {}), context: isInkling ? 32768 : (native?.catalog?.recommendation?.context ?? 32768), vision: ownFilesVision(checked.preview.projectors, native?.visionReader, native?.installed?.models, selection.family), kv: 'int8', loadAfter: true } });
+            const result = await nativeAction<NativeJob>('operations', { kind: 'install', args: { family: selection.family, model: selection.model, gguf_dir: localTarget, ...(isCustom ? { custom_label: customName, drafting: atomicchat ? 'off' : 'auto' } : {}), ...(atomicchat ? { gguf_files: selection.local_model_files } : {}), ...(ownDataFolder && !isCustom ? { data_dir: ownDataFolder } : {}), context: atomicchat ? 4096 : isInkling ? 32768 : (native?.catalog?.recommendation?.context ?? 32768), vision: atomicchat ? 'no' : ownFilesVision(checked.preview.projectors, native?.visionReader, native?.installed?.models, selection.family), kv: 'int8', loadAfter: true } });
             setJobId(result.id);
         }
         catch (e) { setError(e instanceof Error ? e.message : String(e)); }
@@ -98,7 +99,7 @@ export function CustomLocalModel({ onBack, initialPath = '' }: { onBack: () => v
     </section>
     {tr(checked ? <section className="st-card native-choice">{tr(usable ? <>
       <h2 className="h3">{tr(selection?.family_title ?? family?.title ?? 'Model found')}{tr(isCustom ? <> <span className="version-tag">{tr("Custom")}</span></> : null)}</h2>
-      <p><strong>{tr(isCustom ? 'Custom build' : version ? catalogVersionLabel(version) : selection?.model ?? '')}</strong> · {tr(isCustom ? (version ? `${tr('Closest build:')} ${catalogVersionLabel(version)}` : selection?.model ?? '') : selection?.model ?? '')}</p>
+      <p><strong>{tr(isCustom ? 'Custom build' : version ? catalogVersionLabel(version) : selection?.model ?? '')}</strong> · {tr(atomicchat ? "AtomicChat AD-Q4_K_M" : isCustom ? (version ? `${tr('Closest build:')} ${catalogVersionLabel(version)}` : selection?.model ?? '') : selection?.model ?? '')}</p>
       {tr(isCustom ? <label className="input-field local-model-name"><span>{tr("Display name")}</span><input className="st-input" aria-label={tr("Display name")} value={label} maxLength={80} spellCheck={false} disabled={pending || !!active} onChange={e => setLabel(e.target.value)}/><small className="muted">{tr("This is how the model is listed in Strata. Your files stay where they are.")}</small></label> : null)}
       <p className="small muted">{tr("{0} files · {1}", [checked.preview.file_count, sizeGb(checked.preview.total_bytes / 1024 ** 3)])}</p>
       {tr(checked.preview.messages?.map(m => <p className="small muted" key={m}>{tr(m)}</p>))}

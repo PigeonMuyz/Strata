@@ -314,7 +314,7 @@ fn pick_port() -> Result<u16, String> {
 /// theme, text size, language and the chat list belongs to that origin, so a port that changed on every launch lost all
 /// of it. The preferred port is fixed; only when something else holds it does the app fall back to a free one (and that
 /// launch starts with empty storage, as before).
-const PREFERRED_PORT: u16 = 47831;
+const PREFERRED_PORT: u16 = 47841;
 
 /// Set when the port the person (or the app) wanted was busy: "busy:<wanted>:<used>" (or "reserved:<wanted>:<used>" when nothing listens on it:
 /// the system keeps it back, #7244). The host gets it as STRATA_PORT_NOTICE and tells the
@@ -632,8 +632,8 @@ fn start_host(app: &tauri::AppHandle) -> Result<u16, String> {
     // which the app window ignores. The Linux shell sets the same variable in supervisor.rs.
     cmd.env("STRATA_UI_MODE", "window");
     // The signed app updater (Tauri) is reached by the host through a token-protected loopback bridge.
-    let bridge = updater::start(app, random_token(), port);
-    updater::apply_env(&mut cmd, app, bridge.as_ref());
+    // This portable preview must never replace itself with an upstream installer.
+    updater::apply_env(&mut cmd, app, None);
     *app.state::<ShutdownToken>().0.lock().unwrap() = Some(token);
 
     let node = node_binary(&res)?;
@@ -979,6 +979,16 @@ fn write_self_test_report(path: &str, steps: Vec<(String, bool, String)>, error:
 }
 
 fn main() {
+    #[cfg(windows)]
+    if let Some(base) = std::env::var_os("LOCALAPPDATA") {
+        let data = PathBuf::from(base).join("Strata-AtomicChat-Preview");
+        std::env::set_var("STRATA_DESKTOP_DATA_DIR", &data);
+        std::env::set_var("STRATA_HOME", &data);
+        std::env::set_var("STRATA_COMPONENTS_DIR", data.join("components"));
+        std::env::set_var("STRATA_WORKSPACE", data.join("Workspace"));
+        std::env::set_var("STRATA_MODELS_DIR", data.join("Models"));
+        std::env::set_var("STRATA_PIN_BUNDLED_CONTROL", "1");
+    }
     // ------------------------------------------------------------------ self-test
     //
     // `Strata.app/Contents/MacOS/strata-desktop --self-test[=path]` starts the App Host from the
@@ -1114,7 +1124,7 @@ fn devtools_wanted(value: Option<&str>) -> bool {
 fn open_window(app: &tauri::App, port: u16, shell_token: &str) -> Result<(), Box<dyn std::error::Error>> {
     let origin = format!("http://127.0.0.1:{port}");
     let url = origin.parse().expect("a valid loopback URL");
-    let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url)).title("Strata").inner_size(1440.0, 920.0).min_inner_size(900.0, 600.0)
+    let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url)).title("Strata AtomicChat Preview").inner_size(1440.0, 920.0).min_inner_size(900.0, 600.0)
         .devtools(devtools_wanted(std::env::var("STRATA_DEVTOOLS").ok().as_deref()));
     // Dropping pictures on the chat (QA report 1, item 4). Windows: the shell's own file-drop handler is off, because with it on the system hands
     // the dropped file to the shell and the page never sees it; with it off the page gets ordinary drag and drop events (app/host DropZone), as

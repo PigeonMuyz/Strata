@@ -247,6 +247,7 @@ def inspect_metadata(path: Path) -> dict:
             tensor_types: dict[str, int] = {}
             expert_types: dict[str, int] = {}
             required_payload_bytes = 0
+            ple_table = None
             extents: list[tuple[int, int]] = []
             for _ in range(tensors):
                 name = reader.string(capture=True)
@@ -256,14 +257,18 @@ def inspect_metadata(path: Path) -> dict:
                 if not 1 <= dimensions <= 8:
                     raise ProfileError("GGUF tensor dimension count is invalid", 5)
                 elements = 1
+                shape = []
                 for _ in range(dimensions):
                     size = reader.u64()
                     if size == 0 or size > 1_000_000_000 or elements > (1 << 63) // size:
                         raise ProfileError("GGUF tensor shape is invalid", 5)
                     elements *= size
+                    shape.append(size)
                 type_id, offset = reader.u32(), reader.u64()
                 type_name = GGML_TYPES.get(type_id)
                 geometry = BLOCK_GEOMETRY.get(type_name) if type_name else None
+                if name == "per_layer_token_embd.weight":
+                    ple_table = {"type": type_name, "shape": shape}
                 if geometry is None or elements % geometry[0]:
                     raise ProfileError("GGUF tensor has an unsupported encoding or shape", 5)
                 if offset % alignment:
@@ -292,6 +297,7 @@ def inspect_metadata(path: Path) -> dict:
                     "expert_tensor_types": dict(sorted(expert_types.items())),
                     "header_bytes_scanned": reader.used,
                     "payload_bytes_required": required_payload_bytes,
-                    "payload_extent_valid": True}
+                    "payload_extent_valid": True,
+                    **({"ple_table": ple_table} if ple_table else {})}
     except OSError:
         raise ProfileError("GGUF metadata could not be read", 5) from None

@@ -623,7 +623,7 @@ def _unpinned_models(rows: list[dict]) -> list[dict]:
         sel = plan.get("candidate_selection")
         if sel and not plan.get("issues"):
             out.append({"family": sel["family"], "model": sel["model"], "title": f"{sel.get('family_title') or sel['family']} {sel['model']}", "state": "complete",
-                        "can_start": True, "custom": True,
+                        "can_start": sel.get("basis") != models.ATOMICCHAT_BASIS, "custom": True,
                         "files": [{"role": "model", "name": r["name"], "path": r["path"], "bytes": r["bytes"], "verified": "not_pinned"} for r in models_here],
                         "missing": [], "optional_missing": [], "download_gb": 0.0, "prepared": []})
     except Exception:                                     # noqa: BLE001

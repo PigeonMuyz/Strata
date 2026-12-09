@@ -945,6 +945,30 @@ def own_path_problem(picked: str) -> tuple[str, str] | None:
     return None
 
 
+ATOMICCHAT_BASIS = "atomicchat_ad_q4_k_m"
+ATOMICCHAT_LABEL = "AtomicChat Qwen4-35B-A3B AD-Q4_K_M"
+_ATOMICCHAT_EXPERTS = {"Q4_K": 60, "Q5_K": 50, "Q6_K": 10, "Q8_0": 3}
+_ATOMICCHAT_PLE = {"type": "Q5_0", "shape": [128, 160003584]}
+
+
+def atomicchat_candidate(shards, headers, sizes):
+    """Identify the published AD-Q4_K_M monolith or its PLE-only split, not an arbitrary Qwen4 GGUF."""
+    sizes = tuple(sizes)
+    if sizes not in ((38_576_714_016,), (24_496_398_624, 14_080_315_584)):
+        return None
+    trunk, ple = headers[0], headers[-1]
+    if (trunk["architecture"] != "qwen4exp" or trunk["expert_tensor_types"] != _ATOMICCHAT_EXPERTS
+            or not trunk["payload_extent_valid"] or ple.get("ple_table") != _ATOMICCHAT_PLE
+            or trunk["tensor_count_scanned"] != (912 if len(shards) == 1 else 911)
+            or (len(shards) == 2 and ple["tensor_count_scanned"] != 1)):
+        return None
+    if gguf_preflight.general_name(shards[0]) != "Qwen4-35B-A3B-Uncensored":
+        return None
+    return {"family": "qwen4-35b-a3b", "model": "UD-Q4_K_XL", "basis": ATOMICCHAT_BASIS,
+            "local_model_files": {"shard1": str(shards[0]), "shard2": str(shards[-1])},
+            "expected_expert_types": sorted(_ATOMICCHAT_EXPERTS)}
+
+
 def plan_import(raw_path: str) -> dict:
     """Inspect a local candidate without copying, parsing tensors or adopting it.
 
@@ -1061,6 +1085,7 @@ def plan_import(raw_path: str) -> dict:
     observed_experts: set[str] = set()
     observed_tensor_count = 0
     observed_payload = 0
+    inspected_headers = []
     if files and not issues:
         for item in shards:
             try:
@@ -1068,6 +1093,7 @@ def plan_import(raw_path: str) -> dict:
             except ProfileError as exc:
                 issues.append(f"{item.name}: {exc}")
                 continue
+            inspected_headers.append(inspected)
             if metadata is None:
                 metadata = inspected
             observed_experts.update(inspected["expert_tensor_types"])
@@ -1144,7 +1170,11 @@ def plan_import(raw_path: str) -> dict:
             candidate["launch_only"] = True
             messages.append(f'Hy4-Flash GGUF runs from the terminal in this release: strata launch --family hy4-flash --model-path "{shards[0]}"')
     if candidate is None and metadata is not None and not issues and metadata["architecture"] == "qwen4exp":
-        candidate = _candidate_by_header(shards, observed_tensor_count, observed_payload, observed_experts)
+        candidate = atomicchat_candidate(shards, inspected_headers, [f["bytes"] for f in files])
+        if candidate is not None:
+            messages.append("This preview uses the original AtomicChat weights and Strata's CUDA engine. The first load prepares files in Strata's data folder; vision and drafting are off.")
+        else:
+            candidate = _candidate_by_header(shards, observed_tensor_count, observed_payload, observed_experts)
         if candidate is None:
             candidate = _candidate_by_layout(shards, observed_tensor_count, observed_payload, observed_experts)
             if candidate is not None:
@@ -1164,7 +1194,7 @@ def plan_import(raw_path: str) -> dict:
             (basis == "inkling2_gguf" and len(shards) == 1 and _official_inkling_gguf(shards[0].name, total_bytes))
         stem = SHARD.sub(lambda m: m.group(1) + ".gguf", shards[0].name)
         _custom_candidate_info(candidate, official=official, kind="gguf",
-                               suggestion=gguf_preflight.general_name(shards[0]) or re.sub(r"(?i)\.gguf\Z", "", stem))
+                               suggestion=ATOMICCHAT_LABEL if basis == ATOMICCHAT_BASIS else (gguf_preflight.general_name(shards[0]) or re.sub(r"(?i)\.gguf\Z", "", stem)))
     return {"source": str(path), "model_dir": str(model_dir), "scope": "local_gguf_candidate", "files": files,
             "file_count": len(files), "total_bytes": total_bytes, "file_kind": "gguf",
             "custom": bool(candidate and candidate.get("custom")),

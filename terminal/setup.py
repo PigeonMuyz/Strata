@@ -8307,6 +8307,8 @@ def add_custom_fields(cfg: dict) -> None:
         return
     args = [str(x) for x in cfg.get("args", [])]
     native = Path(args[args.index("--native") + 1]) if "--native" in args and args.index("--native") + 1 < len(args) else Path(_CUSTOM["source"])
+    if _CUSTOM["family"] == qwen4_family.FAMILY and cfg.get("own_gguf_files", {}).get("shard1"):
+        native = Path(cfg["own_gguf_files"]["shard1"])
     if native.is_dir():                                # a folder of safetensors: no single file size
         native = Path(_CUSTOM["source"])
     cfg.update(custom_models.run_fields(_CUSTOM["label"], _CUSTOM["family"], _CUSTOM["model"], custom_weight_bytes(native), _CUSTOM["source"]))
@@ -12352,11 +12354,13 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
     for w in adv["warnings"]:
         warn(w)
     left = 0.0
-    roles = ["shard1", "shard2", "mmproj"]                                        # the drafter is built, not downloaded (qwen4_gguf_mtp_rt); the picture file comes with the model whatever the box says
+    atomicchat = bool(getattr(a, "_atomicchat", False))
+    roles = ["shard1", "shard2"] if atomicchat else ["shard1", "shard2", "mmproj"]
+    mapped = own_file_map(a) if own else {}
     files = qwen4_family.gguf_files(model)
     main_here = True                                                                # the model's own two shards are already on the disk: a Load / Prepare of an existing model, not a fresh download
     for r in ("shard1", "shard2"):
-        p = folder / files[r][0].rsplit("/", 1)[-1]
+        p = mapped.get(r) or folder / files[r][0].rsplit("/", 1)[-1]
         if own and not qwen4_gguf_have(a, p, files[r][1]):
             p = qwen4_gguf_own_file(r, folder, model) or p
         main_here = main_here and qwen4_gguf_have(a, p, files[r][1])
@@ -12364,14 +12368,14 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
     defer_mtp = mtp_mode != "off" and not qwen4_family.gguf_mtp_in_file(model) and qwen4_defer_drafter(a, mtp_mode, main_here)          # (a draft layer that is in the model file is never fetched, so never deferred)
     for r in roles:
         base = files[r][0].rsplit("/", 1)[-1]
-        p = folder / base
+        p = mapped.get(r) or folder / base
         if own and not qwen4_gguf_have(a, p, files[r][1]):
             p = qwen4_gguf_own_file(r, folder, model) or p        # the person's own folder: shard 2 under its quant's name (#7881)
         if not qwen4_gguf_have(a, p, files[r][1]):
             part = p.with_name(p.name + ".part")
             left += (qwen4_gguf_bytes(r, model) - (part.stat().st_size if part.is_file() else 0)) / 1e9
     data0, _ = data_folder_for(a)
-    prep = qwen4_prepared_folder(a, folder, own, data0, model)       # the files the install makes: not in the person's own folder unless asked
+    prep = (data0 / "models" / qwen4_family.FAMILY / "prepared" / tag.lower()) if atomicchat else qwen4_prepared_folder(a, folder, own, data0, model)
     rt_home = folder if (folder / qwen4_family.gguf_mtp_rt_name(model) / "dense.bin").is_file() else prep
     mtp_rt_name = qwen4_family.gguf_mtp_rt_name(model)                # mtp-rt (the BF16 route), mtp-rt-blk40 for a build whose draft layer is in its file
     prep_need = 0.0                                                  # what lands in `prep` (a folder of Strata's own when the person's files stay untouched)
@@ -12418,7 +12422,8 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
     shard2 = qwen4_gguf_fetch(a, "shard2", folder, own, model)
     mmproj = None
     try:                                                                  # always downloaded with the model (owner): the Read pictures box only decides USE
-        mmproj = qwen4_gguf_fetch(a, "mmproj", folder, own, model)
+        if not atomicchat:
+            mmproj = qwen4_gguf_fetch(a, "mmproj", folder, own, model)
     except SystemExit:
         warn("the picture reader could not be fetched: pictures are off (run this again when it can, or put the file in " + str(folder) + ")")
     if not vision:
@@ -12888,6 +12893,16 @@ def install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
     tag = run_tag(a, family, fam, model)
     folder = qwen4_folder(a)
     own = bool(getattr(a, "gguf_dir", None))
+    if family == qwen4_family.FAMILY and custom_requested(a) and qwen4_family.is_gguf_build(model):
+        from strata_control import models as import_models
+        planned = import_models.plan_import(str(getattr(a, "custom_source", None) or a.gguf_dir))
+        selection = planned.get("candidate_selection") or {}
+        if selection.get("basis") == import_models.ATOMICCHAT_BASIS and not planned["issues"]:
+            if backend != "cuda":
+                fail("AtomicChat AD-Q4_K_M in this preview needs the NVIDIA CUDA engine", "choose an NVIDIA GPU")
+            a._atomicchat = True
+            a.gguf_file = [f"{r}={p}" for r, p in selection["local_model_files"].items()]
+            vision, mtp_mode, loop_on = False, "off", False
     if qwen4_family.is_gguf_build(model):              # the fourth build: Unsloth's GGUF, prepared at install (its own steps 2-7 below)
         return install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, model=model, ctx=ctx, tag=tag, folder=folder, own=own, backend=backend, vram_gib=vram_gib, ram_gib=ram_gib,
                                   unified=unified, vision=vision, mtp_mode=mtp_mode, effort=effort, loop_on=loop_on, ple_asked=ple_asked, kv=kv)

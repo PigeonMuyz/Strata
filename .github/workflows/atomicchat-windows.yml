@@ -1,0 +1,92 @@
+name: AtomicChat Windows GUI
+on:
+  push:
+    branches: [atomicchat-windows]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Verify local model selection
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = Join-Path $PWD terminal
+          python -m unittest discover -s terminal/tests/terminal -p test_atomicchat_import.py
+      - name: Stage verified upstream redistribution assets
+        shell: pwsh
+        run: |
+          $official = Join-Path $env:RUNNER_TEMP 'strata-upstream.exe'
+          $stage = Join-Path $env:RUNNER_TEMP 'strata-upstream'
+          Invoke-WebRequest -Uri 'https://github.com/Niko1221/Strata/releases/download/v0.2.29/Strata-0.2.29-windows-x64-setup.exe' -OutFile $official
+          $expected = 'ee51b93df5ef0d445b1226ab2429ac0eabbe085385381bc356b684cd36c72d29'
+          if ((Get-FileHash -Algorithm SHA256 $official).Hash -ine $expected) { throw 'Upstream installer hash mismatch' }
+          & 'C:\Program Files\7-Zip\7z.exe' x $official "-o$stage" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Could not extract upstream resources' }
+          $resources = 'app/desktop/src-tauri/resources'
+          foreach ($tree in @('control','node','harness')) {
+            if (!(Test-Path "$stage/$tree")) { throw "Missing runtime tree: $tree" }
+            if (Test-Path "$resources/$tree") { Remove-Item "$resources/$tree" -Recurse -Force }
+            Copy-Item "$stage/$tree" "$resources/$tree" -Recurse
+          }
+          foreach ($file in @('gguf_preflight.py','models.py','model_scan.py')) {
+            Copy-Item "terminal/strata_control/$file" "$resources/control/strata_control/$file" -Force
+          }
+          Copy-Item terminal/setup.py "$resources/control/setup.py" -Force
+          $recordPath = "$resources/control/BUNDLE.json"
+          $record = Get-Content $recordPath -Raw | ConvertFrom-Json -AsHashtable
+          $record['local_preview_revision'] = $env:GITHUB_SHA
+          $record['upstream_installer_sha256'] = $expected
+          $record | ConvertTo-Json -Depth 50 | Set-Content $recordPath -Encoding utf8
+          New-Item -ItemType Directory -Force "$resources/engine-bundle" | Out-Null
+      - name: Build Windows GUI
+        shell: pwsh
+        run: |
+          npm --prefix app/host ci --no-audit --no-fund
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm --prefix app/host run typecheck
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm --prefix app/host run build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm --prefix app/desktop ci --no-audit --no-fund
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustup target add x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm --prefix app/desktop run tauri -- build --no-bundle --target x86_64-pc-windows-msvc
+          exit $LASTEXITCODE
+      - name: Assemble and smoke-test portable GUI
+        shell: pwsh
+        run: |
+          $portable = Join-Path $PWD 'Strata-AtomicChat-Windows-x64'
+          New-Item -ItemType Directory -Force "$portable/host" | Out-Null
+          $resources = 'app/desktop/src-tauri/resources'
+          foreach ($tree in @('control','node','harness')) { Copy-Item "$resources/$tree" "$portable/$tree" -Recurse }
+          Copy-Item app/host/dist "$portable/host/dist" -Recurse
+          Copy-Item app/host/server "$portable/host/server" -Recurse
+          Copy-Item app/host/package.json "$portable/host/"
+          Copy-Item app/desktop/src-tauri/target/x86_64-pc-windows-msvc/release/strata-desktop.exe "$portable/Strata-AtomicChat.exe"
+          Copy-Item LICENSE "$portable/"
+          Copy-Item notices "$portable/notices" -Recurse
+          Copy-Item docs/ATOMICCHAT_WINDOWS_PREVIEW.md "$portable/README.md"
+          $report = Join-Path $env:RUNNER_TEMP 'atomicchat-self-test.json'
+          $p = Start-Process "$portable/Strata-AtomicChat.exe" -ArgumentList "--self-test=`"$report`"" -PassThru -Wait
+          if (Test-Path $report) { Get-Content $report }
+          if ($p.ExitCode -ne 0 -or !(Test-Path $report)) { throw "GUI smoke test failed: $($p.ExitCode)" }
+          Copy-Item $report "$portable/self-test.json"
+          & 'C:\Program Files\7-Zip\7z.exe' a -tzip 'Strata-AtomicChat-Windows-x64.zip' $portable | Out-Null
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          (Get-FileHash -Algorithm SHA256 Strata-AtomicChat-Windows-x64.zip).Hash | Set-Content Strata-AtomicChat-Windows-x64.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Strata-AtomicChat-Windows-x64
+          path: |
+            Strata-AtomicChat-Windows-x64.zip
+            Strata-AtomicChat-Windows-x64.sha256
+          if-no-files-found: error
+          compression-level: 0
