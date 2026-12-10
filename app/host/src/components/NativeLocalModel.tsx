@@ -10,6 +10,7 @@ import { nativeCatalogModels, catalogVersionLabel } from '../lib/native-catalog'
 import { sizeGb } from '../lib/format';
 import { NativeProgress } from './NativeModels';
 import { ownFilesVision } from '../lib/own-files-vision';
+import { DEFAULT_CONTEXT } from '../lib/default-context';
 import { UseModelFiles } from './UseModelFiles';
 
 import { cleanDisplayName, customTarget, suggestedDisplayName } from '../lib/custom-models';
@@ -42,6 +43,7 @@ export function CustomLocalModel({ onBack, initialPath = '' }: { onBack: () => v
     const job = native?.jobs.find(j => j.id === jobId);
     const active = native?.jobs.find(j => j.state === 'running');
     const [label, setLabel] = useState('');
+    const [atomicContext, setAtomicContext] = useState(DEFAULT_CONTEXT);
     const selection = checked?.preview.candidate_selection;
     const isCustom = selection?.custom === true;
     const atomicchat = selection?.basis === 'atomicchat_ad_q4_k_m';
@@ -82,7 +84,7 @@ export function CustomLocalModel({ onBack, initialPath = '' }: { onBack: () => v
             const customName = isCustom ? cleanDisplayName(label) : '';
             if (isCustom && !customName)
                 throw new Error('Give this model a name.');
-            const result = await nativeAction<NativeJob>('operations', { kind: 'install', args: { family: selection.family, model: selection.model, gguf_dir: localTarget, ...(isCustom ? { custom_label: customName, drafting: atomicchat ? 'off' : 'auto' } : {}), ...(atomicchat ? { gguf_files: selection.local_model_files } : {}), ...(ownDataFolder && !isCustom ? { data_dir: ownDataFolder } : {}), context: atomicchat ? 4096 : isInkling ? 32768 : (native?.catalog?.recommendation?.context ?? 32768), vision: atomicchat ? 'no' : ownFilesVision(checked.preview.projectors, native?.visionReader, native?.installed?.models, selection.family), kv: 'int8', loadAfter: true } });
+            const result = await nativeAction<NativeJob>('operations', { kind: 'install', args: { family: selection.family, model: selection.model, gguf_dir: localTarget, ...(isCustom ? { custom_label: customName, drafting: atomicchat ? 'off' : 'auto' } : {}), ...(atomicchat ? { gguf_files: selection.local_model_files, atomicChatPreview: true, contextChosen: true } : {}), ...(ownDataFolder && !isCustom ? { data_dir: ownDataFolder } : {}), context: atomicchat ? atomicContext : isInkling ? 32768 : (native?.catalog?.recommendation?.context ?? 32768), vision: atomicchat ? 'no' : ownFilesVision(checked.preview.projectors, native?.visionReader, native?.installed?.models, selection.family), kv: 'int8', loadAfter: true } });
             setJobId(result.id);
         }
         catch (e) { setError(e instanceof Error ? e.message : String(e)); }
@@ -101,6 +103,7 @@ export function CustomLocalModel({ onBack, initialPath = '' }: { onBack: () => v
       <h2 className="h3">{tr(selection?.family_title ?? family?.title ?? 'Model found')}{tr(isCustom ? <> <span className="version-tag">{tr("Custom")}</span></> : null)}</h2>
       <p><strong>{tr(isCustom ? 'Custom build' : version ? catalogVersionLabel(version) : selection?.model ?? '')}</strong> · {tr(atomicchat ? "AtomicChat AD-Q4_K_M" : isCustom ? (version ? `${tr('Closest build:')} ${catalogVersionLabel(version)}` : selection?.model ?? '') : selection?.model ?? '')}</p>
       {tr(isCustom ? <label className="input-field local-model-name"><span>{tr("Display name")}</span><input className="st-input" aria-label={tr("Display name")} value={label} maxLength={80} spellCheck={false} disabled={pending || !!active} onChange={e => setLabel(e.target.value)}/><small className="muted">{tr("This is how the model is listed in Strata. Your files stay where they are.")}</small></label> : null)}
+      {atomicchat ? <label className="input-field"><span>{tr("Conversation context")}</span><select className="st-input" value={atomicContext} disabled={pending || !!active} onChange={e => setAtomicContext(Number(e.target.value))}>{[4096, 8192, 16384, 32768, 65536, DEFAULT_CONTEXT, 262144].map(n => <option key={n} value={n}>{n / 1024}K</option>)}</select></label> : null}
       <p className="small muted">{tr("{0} files · {1}", [checked.preview.file_count, sizeGb(checked.preview.total_bytes / 1024 ** 3)])}</p>
       {tr(checked.preview.messages?.map(m => <p className="small muted" key={m}>{tr(m)}</p>))}
       {tr(launchOnly ? null : <div className="native-model-actions"><Btn variant="primary" icon="models" disabled={pending || !!active || (isCustom && !cleanDisplayName(label))} onClick={() => void prepare()}>{tr(pending ? 'Checking…' : 'Prepare and load')}</Btn></div>)}
